@@ -101,6 +101,7 @@ export async function submitAnswer(params: {
   answer: string;
   requestScaffold?: boolean;
   useDemoMode: boolean;
+  strictness?: "coach" | "balanced" | "strict";
   apiKey?: string;
 }): Promise<SessionState> {
   const res = await fetch(`${API_BASE}/sessions/${params.sessionId}/answer`, {
@@ -110,6 +111,22 @@ export async function submitAnswer(params: {
       answer: params.answer,
       request_scaffold: Boolean(params.requestScaffold),
       use_demo_mode: params.useDemoMode,
+      strictness: params.strictness ?? "balanced",
+    }),
+  });
+  return handleJson(res);
+}
+
+export async function checkSyntax(params: {
+  code: string;
+  language?: string;
+}): Promise<{ valid: boolean; error: string | null }> {
+  const res = await fetch(`${API_BASE}/syntax-check`, {
+    method: "POST",
+    headers: buildHeaders(),
+    body: JSON.stringify({
+      code: params.code,
+      language: params.language ?? "python",
     }),
   });
   return handleJson(res);

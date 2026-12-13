@@ -1,6 +1,8 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { X, Upload, FileCode2, FileText, Volume2, VolumeX, KeyRound, History, Terminal } from "lucide-react";
 import type { PresetItem, SessionMode, SessionState, SessionSummary } from "../types";
+
+export type StrictnessMode = "coach" | "balanced" | "strict";
 
 export function DossierModal({
   presets,
@@ -28,6 +30,14 @@ export function DossierModal({
   const [error, setError] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (content.trim().length < 15) {
@@ -35,12 +45,16 @@ export function DossierModal({
       return;
     }
     setError(null);
-    await onStartCustom({
-      title: title.trim() || (mode === "code" ? "Custom Python Lab" : "Custom Viva Notes"),
-      mode,
-      content,
-      language: mode === "code" ? "python" : "text",
-    });
+    try {
+      await onStartCustom({
+        title: title.trim() || (mode === "code" ? "Custom Python Lab" : "Custom Viva Notes"),
+        mode,
+        content,
+        language: mode === "code" ? "python" : "text",
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to start interrogation");
+    }
   };
 
   const handleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -55,7 +69,12 @@ export function DossierModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 animate-fade-up">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 animate-fade-up"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div className="w-full max-w-2xl rounded-xl brass-bezel p-4 text-[#f5ebd6] shadow-2xl">
         <div className="rounded-lg bg-[#1c1008] border border-[#7b5d2f] p-4 space-y-4">
           <div className="flex items-center justify-between border-b border-[#5a411e] pb-2.5">
@@ -71,7 +90,6 @@ export function DossierModal({
             </button>
           </div>
 
-          {/* Preset Quick Select */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
             {presets.map((p) => (
               <button
@@ -91,7 +109,6 @@ export function DossierModal({
             ))}
           </div>
 
-          {/* File Upload */}
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed border-[#8b6a35] bg-[#150c06] px-3 py-2.5">
             <div className="text-xs text-[#cbb58f]">
               Upload <span className="text-amber-300 font-semibold">.py, .pdf, .md, or .txt</span> study material
@@ -114,7 +131,6 @@ export function DossierModal({
             </button>
           </div>
 
-          {/* Custom Paste Form */}
           <form onSubmit={handleSubmit} className="space-y-2.5">
             <div className="flex flex-wrap gap-2">
               <input
@@ -192,8 +208,21 @@ export function ArchiveModal({
   onSelect: (id: string) => Promise<void>;
   onClose: () => void;
 }) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 animate-fade-up">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 animate-fade-up"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div className="w-full max-w-lg rounded-xl brass-bezel p-4 text-[#f5ebd6] shadow-2xl">
         <div className="rounded-lg bg-[#1c1008] border border-[#7b5d2f] p-4 space-y-3">
           <div className="flex items-center justify-between border-b border-[#5a411e] pb-2">
@@ -256,8 +285,21 @@ export function TraceModal({
   session: SessionState;
   onClose: () => void;
 }) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 animate-fade-up">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 animate-fade-up"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div className="w-full max-w-lg rounded-xl brass-bezel p-4 text-[#f5ebd6] shadow-2xl">
         <div className="rounded-lg bg-[#1c1008] border border-[#7b5d2f] p-4 space-y-3">
           <div className="flex items-center justify-between border-b border-[#5a411e] pb-2">
@@ -297,33 +339,58 @@ export function TraceModal({
 }
 
 export function CandidateSettingsModal({
+  initialName,
   initialKey,
   initialDemo,
   initialSound,
+  initialStrictness,
   envConfigured,
   onClose,
   onSave,
 }: {
+  initialName: string;
   initialKey: string;
   initialDemo: boolean;
   initialSound: boolean;
+  initialStrictness: StrictnessMode;
   envConfigured: boolean;
   onClose: () => void;
-  onSave: (key: string, demo: boolean, sound: boolean) => void;
+  onSave: (
+    name: string,
+    key: string,
+    demo: boolean,
+    sound: boolean,
+    strictness: StrictnessMode
+  ) => void;
 }) {
+  const [name, setName] = useState(initialName);
   const [key, setKey] = useState(initialKey);
   const [demo, setDemo] = useState(initialDemo);
   const [sound, setSound] = useState(initialSound);
+  const [strictness, setStrictness] = useState<StrictnessMode>(initialStrictness);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 animate-fade-up">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 animate-fade-up"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div className="w-full max-w-md rounded-xl brass-bezel p-4 text-[#f5ebd6] shadow-2xl">
         <div className="rounded-lg bg-[#1c1008] border border-[#7b5d2f] p-4 space-y-4">
           <div className="flex items-center justify-between border-b border-[#5a411e] pb-2">
             <div className="flex items-center gap-2">
               <KeyRound className="h-4 w-4 text-amber-300" />
               <h2 className="font-brass text-sm font-bold tracking-[0.14em] text-amber-200">
-                CANDIDATE #0482 // ENGINE CONFIG
+                CANDIDATE &amp; ENGINE CONFIG
               </h2>
             </div>
             <button
@@ -336,6 +403,47 @@ export function CandidateSettingsModal({
           </div>
 
           <div className="space-y-3 text-xs">
+            <div>
+              <label className="block font-label tracking-wider text-amber-200 mb-1">
+                CANDIDATE NAME / EXAM TARGET
+              </label>
+              <input
+                type="text"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Candidate #0482"
+                maxLength={32}
+                className="w-full rounded bg-[#120a05] border border-[#6e5025] px-3 py-2 text-xs text-amber-100 placeholder-[#826b4a] focus:border-amber-400 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block font-label tracking-wider text-amber-200 mb-1">
+                EXAMINER STRICTNESS (SYNCED WITH SENSITIVITY DIAL)
+              </label>
+              <div className="grid grid-cols-3 gap-1.5">
+                {[
+                  { id: "coach" as const, label: "COACH", hint: "Supportive" },
+                  { id: "balanced" as const, label: "BALANCED", hint: "Standard" },
+                  { id: "strict" as const, label: "STRICT", hint: "Viva Prof" },
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setStrictness(opt.id)}
+                    className={`rounded border px-2 py-1.5 text-center transition cursor-pointer ${
+                      strictness === opt.id
+                        ? "border-amber-400 bg-amber-800/45 text-amber-100"
+                        : "border-[#5a411e] bg-[#140b05] text-[#cbb58f]"
+                    }`}
+                  >
+                    <div className="font-label text-[10px] font-bold">{opt.label}</div>
+                    <div className="text-[9.5px] opacity-80">{opt.hint}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <div>
               <label className="block font-label tracking-wider text-amber-200 mb-1">
                 GEMINI API KEY (OPTIONAL — BROWSER ONLY)
@@ -405,7 +513,7 @@ export function CandidateSettingsModal({
             </button>
             <button
               type="button"
-              onClick={() => onSave(key, demo, sound)}
+              onClick={() => onSave(name.trim() || "Candidate #0482", key, demo, sound, strictness)}
               className="crimson-backlit rounded px-4 py-1.5 font-label text-xs font-bold tracking-wider cursor-pointer"
             >
               SAVE CONFIG

@@ -109,3 +109,14 @@ def test_full_code_session_lifecycle_bluff_and_mastery(client: TestClient):
     s_fin = fin_resp.json()
     assert s_fin["completed"] is True
     assert len(s_fin["repair_plan"]) >= 1
+
+
+def test_syntax_check_and_strictness(client: TestClient):
+    ok_res = client.post("/api/syntax-check", json={"code": "def f(x):\n    return x + 1", "language": "python"})
+    assert ok_res.status_code == 200
+    assert ok_res.json()["valid"] is True
+
+    bad_res = client.post("/api/syntax-check", json={"code": "def f(:\n    pass", "language": "python"})
+    assert bad_res.status_code == 200
+    assert bad_res.json()["valid"] is False
+    assert "Line 1" in bad_res.json()["error"]

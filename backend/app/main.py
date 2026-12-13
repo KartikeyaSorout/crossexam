@@ -17,9 +17,10 @@ from .models import (
     SessionState,
     SessionSummary,
     SubmitAnswerRequest,
+    SyntaxCheckRequest,
 )
 from .presets import PRESETS
-from .sandbox import execute_python_sandbox
+from .sandbox import execute_python_sandbox, validate_python_safety
 
 
 @asynccontextmanager
@@ -155,9 +156,26 @@ def submit_answer(
         request_scaffold=req.request_scaffold,
         api_key=x_gemini_api_key,
         use_demo_mode=req.use_demo_mode,
+        strictness=req.strictness,
     )
     save_session(updated)
     return updated
+
+
+@app.post("/api/syntax-check")
+def check_syntax(req: SyntaxCheckRequest) -> dict:
+    if req.language.lower() != "python":
+        return {"valid": True, "error": None}
+    import ast
+
+    try:
+        ast.parse(req.code)
+    except SyntaxError as exc:
+        return {"valid": False, "error": f"Line {exc.lineno}: {exc.msg}"}
+    safety = validate_python_safety(req.code)
+    if safety:
+        return {"valid": False, "error": safety}
+    return {"valid": True, "error": None}
 
 
 @app.post("/api/sessions/{session_id}/finish", response_model=SessionState)

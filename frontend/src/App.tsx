@@ -7,8 +7,10 @@ import {
   Play,
   RotateCcw,
   UserRound,
+  X,
 } from "lucide-react";
 import {
+  checkSyntax,
   createSession,
   fetchHealth,
   fetchPresets,
@@ -32,6 +34,7 @@ import {
   CandidateSettingsModal,
   DossierModal,
   TraceModal,
+  type StrictnessMode,
 } from "./components/BrassModals";
 import { VivaOverlay, type CenterTab } from "./components/VivaOverlay";
 import { playStampThud, playSwitchClack, playTypewriterKey } from "./utils/sound";
@@ -61,17 +64,23 @@ export function App() {
   const [selectedLab, setSelectedLab] = useState<string>("DSA Lab");
   const [toggles, setToggles] = useState<Record<string, boolean>>({
     "DSA Lab": true,
-    Recursion: true,
+    Recursion: false,
     "OS & DBMS": false,
   });
   const [selectedTest, setSelectedTest] = useState<string>("TEST #1");
+  const [highlightedConceptIdx, setHighlightedConceptIdx] = useState<number | null>(null);
   const [needleGainStep, setNeedleGainStep] = useState<number>(0);
-  const [sensitivityStep, setSensitivityStep] = useState<number>(0);
+  const [sensitivityStep, setSensitivityStep] = useState<number>(2);
   const [crtCode, setCrtCode] = useState<string>(DEFAULT_CODE);
   const [analysisComplete, setAnalysisComplete] = useState<boolean>(false);
+  const [syntaxState, setSyntaxState] = useState<{ valid: boolean; error: string | null }>({
+    valid: true,
+    error: null,
+  });
 
   // Interactive CrossExam drawer & modals
-  const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
+  const [drawerOpen, setDrawerOpen] = useState<boolean>(true);
+  const [drawerExpanded, setDrawerExpanded] = useState<boolean>(false);
   const [centerTab, setCenterTab] = useState<CenterTab>("viva");
   const [vivaInput, setVivaInput] = useState<string>("");
 
@@ -81,6 +90,9 @@ export function App() {
   const [showSettings, setShowSettings] = useState(false);
 
   // Settings
+  const [candidateName, setCandidateName] = useState(
+    () => localStorage.getItem("crossexam_candidate_name") || "Candidate #0482"
+  );
   const [apiKey, setApiKey] = useState(
     () => localStorage.getItem("crossexam_gemini_key") ?? ""
   );
@@ -101,6 +113,13 @@ export function App() {
     mutated: SandboxRunResult;
   } | null>(null);
   const [backendError, setBackendError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const strictness: StrictnessMode =
+    sensitivityStep <= 1 ? "coach" : sensitivityStep <= 3 ? "balanced" : "strict";
+
+  const extractError = (err: unknown, fallback: string) =>
+    err instanceof Error && err.message ? err.message : fallback;
 
   const refreshMetadata = async () => {
     try {
@@ -122,13 +141,62 @@ export function App() {
     void refreshMetadata();
   }, []);
 
+  // Real-time Python syntax check for CRT code editor
+  useEffect(() => {
+    const trimmed = crtCode.trim();
+    const looksLikePython =
+      activeSession?.mode === "code" ||
+      trimmed.includes("def ") ||
+      trimmed.includes("import ") ||
+      trimmed.includes("return ") ||
+      trimmed.includes("class ");
+    if (!trimmed || !looksLikePython) {
+      setSyntaxState({ valid: true, error: null });
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void checkSyntax({ code: crtCode, language: "python" })
+        .then((res) => setSyntaxState({ valid: res.valid, error: res.error }))
+        .catch(() => {
+          // Non-fatal: leave current syntax state if offline
+        });
+    }, 380);
+    return () => window.clearTimeout(timer);
+  }, [crtCode, activeSession?.mode]);
+
+  // Global Esc to collapse expanded Viva Deck or close deck when no modal is open
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (showDossiers || showArchive || showTrace || showSettings) return;
+      if (drawerExpanded) {
+        setDrawerExpanded(false);
+      } else if (drawerOpen) {
+        setDrawerOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showDossiers, showArchive, showTrace, showSettings, drawerExpanded, drawerOpen]);
+
+  const setExclusiveLabToggle = (labName: string) => {
+    setToggles({
+      "DSA Lab": labName === "DSA Lab",
+      Recursion: labName === "Recursion",
+      "OS & DBMS": labName === "OS & DBMS",
+    });
+  };
+
   const applySession = (s: SessionState, labName?: string) => {
     setActiveSession(s);
     setCrtCode(s.source_content);
     setSandboxRuns(null);
     setAnalysisComplete(s.completed);
+    setHighlightedConceptIdx(null);
+    setActionError(null);
     if (labName) {
       setSelectedLab(labName);
+      setExclusiveLabToggle(labName);
     }
     setCenterTab("viva");
     setDrawerOpen(true);
@@ -138,7 +206,10 @@ export function App() {
     const mod = LAB_MODULES.find((m) => m.name === labName);
     const preset = presets.find((p) => p.id === mod?.presetId);
     setSelectedLab(labName);
+    setExclusiveLabToggle(labName);
     setAnalysisComplete(false);
+    setHighlightedConceptIdx(null);
+    setActionError(null);
     playSwitchClack(soundEnabled);
 
     if (!preset) return;
@@ -158,19 +229,22 @@ export function App() {
       setCenterTab("viva");
       if (openDrawer) setDrawerOpen(true);
       void refreshMetadata();
+    } catch (err) {
+      setActionError(extractError(err, `Failed to initialize ${labName} session.`));
     } finally {
       setLoadingSession(false);
     }
   };
 
   const handleToggleModule = (labName: string) => {
-    setToggles((prev) => ({ ...prev, [labName]: !prev[labName] }));
+    setExclusiveLabToggle(labName);
     void launchPresetByLab(labName, true);
   };
 
   const handleStartPreset = async (preset: PresetItem) => {
     playSwitchClack(soundEnabled);
     setLoadingSession(true);
+    setActionError(null);
     try {
       const created = await createSession({
         title: preset.title,
@@ -184,6 +258,8 @@ export function App() {
       applySession(created, matchingMod?.name);
       setShowDossiers(false);
       void refreshMetadata();
+    } catch (err) {
+      setActionError(extractError(err, "Failed to launch preset dossier."));
     } finally {
       setLoadingSession(false);
     }
@@ -197,6 +273,7 @@ export function App() {
   }) => {
     playSwitchClack(soundEnabled);
     setLoadingSession(true);
+    setActionError(null);
     try {
       const created = await createSession({
         ...params,
@@ -206,6 +283,8 @@ export function App() {
       applySession(created);
       setShowDossiers(false);
       void refreshMetadata();
+    } catch (err) {
+      setActionError(extractError(err, "Failed to analyze pasted submission."));
     } finally {
       setLoadingSession(false);
     }
@@ -214,6 +293,7 @@ export function App() {
   const handleUploadFile = async (file: File, title?: string) => {
     playSwitchClack(soundEnabled);
     setLoadingSession(true);
+    setActionError(null);
     try {
       const created = await uploadSessionFile({
         file,
@@ -224,6 +304,8 @@ export function App() {
       applySession(created);
       setShowDossiers(false);
       void refreshMetadata();
+    } catch (err) {
+      setActionError(extractError(err, "Failed to upload and analyze file."));
     } finally {
       setLoadingSession(false);
     }
@@ -232,10 +314,13 @@ export function App() {
   const handleSelectHistory = async (id: string) => {
     playSwitchClack(soundEnabled);
     setLoadingSession(true);
+    setActionError(null);
     try {
       const loaded = await fetchSession(id);
       applySession(loaded);
       setShowArchive(false);
+    } catch (err) {
+      setActionError(extractError(err, "Failed to restore archived session."));
     } finally {
       setLoadingSession(false);
     }
@@ -244,12 +329,14 @@ export function App() {
   const handleSubmitAnswer = async (answer: string, requestScaffold = false) => {
     if (!activeSession) return;
     setSubmittingTurn(true);
+    setActionError(null);
     try {
       const updated = await submitAnswer({
         sessionId: activeSession.id,
         answer,
         requestScaffold,
         useDemoMode,
+        strictness,
         apiKey,
       });
       setActiveSession(updated);
@@ -262,6 +349,8 @@ export function App() {
       }
       if (updated.completed) setAnalysisComplete(true);
       void refreshMetadata();
+    } catch (err) {
+      setActionError(extractError(err, "Failed to submit viva defense."));
     } finally {
       setSubmittingTurn(false);
     }
@@ -270,6 +359,7 @@ export function App() {
   const handleFinishSession = async () => {
     if (!activeSession) return;
     setSubmittingTurn(true);
+    setActionError(null);
     try {
       const updated = await finishSession({
         sessionId: activeSession.id,
@@ -282,6 +372,8 @@ export function App() {
       setDrawerOpen(true);
       playStampThud(soundEnabled, false);
       void refreshMetadata();
+    } catch (err) {
+      setActionError(extractError(err, "Failed to generate repair plan."));
     } finally {
       setSubmittingTurn(false);
     }
@@ -293,6 +385,7 @@ export function App() {
     setSandboxRunning(true);
     setCenterTab("sandbox");
     setDrawerOpen(true);
+    setActionError(null);
     try {
       const res = await runSandbox({
         originalCode: activeSession.source_content,
@@ -301,6 +394,8 @@ export function App() {
       });
       setSandboxRuns(res);
       setAnalysisComplete(true);
+    } catch (err) {
+      setActionError(extractError(err, "Sandbox stress test failed to execute."));
     } finally {
       setSandboxRunning(false);
     }
@@ -345,6 +440,9 @@ export function App() {
       }
       return;
     }
+    const testNum = Number(label.replace("TEST #", ""));
+    const conceptIdx = Number.isFinite(testNum) && testNum > 0 ? testNum - 1 : null;
+    setHighlightedConceptIdx(conceptIdx);
     if (activeSession) {
       setCenterTab("graph");
       setDrawerOpen(true);
@@ -383,13 +481,26 @@ export function App() {
     playSwitchClack(soundEnabled);
     setAnalysisComplete(false);
     setCrtCode(DEFAULT_CODE);
+    setHighlightedConceptIdx(null);
+    setActionError(null);
+    setDrawerExpanded(false);
     setDrawerOpen(false);
   };
 
-  const handleSaveSettings = (key: string, demo: boolean, sound: boolean) => {
+  const handleSaveSettings = (
+    name: string,
+    key: string,
+    demo: boolean,
+    sound: boolean,
+    nextStrictness: StrictnessMode
+  ) => {
+    const cleanName = name.trim() || "Candidate #0482";
+    setCandidateName(cleanName);
     setApiKey(key);
     setUseDemoMode(demo);
     setSoundEnabled(sound);
+    setSensitivityStep(nextStrictness === "coach" ? 1 : nextStrictness === "balanced" ? 2 : 4);
+    localStorage.setItem("crossexam_candidate_name", cleanName);
     localStorage.setItem("crossexam_gemini_key", key);
     localStorage.setItem("crossexam_demo_mode", String(demo));
     localStorage.setItem("crossexam_sound_fx", String(sound));
@@ -397,7 +508,7 @@ export function App() {
     playSwitchClack(sound);
   };
 
-  // Live computed telemetry
+  // Live computed telemetry — honest standby indicators before a session starts
   const lastVerdict: TurnVerdict | null = (() => {
     if (!activeSession) return null;
     for (let i = activeSession.messages.length - 1; i >= 0; i--) {
@@ -406,16 +517,16 @@ export function App() {
     return null;
   })();
 
-  const scoreOutOf1000 = activeSession ? activeSession.readiness_score * 10 : 842;
+  const scoreOutOf1000 = activeSession ? activeSession.readiness_score * 10 : null;
   const truthIndex = activeSession
     ? Number(Math.max(12, Math.min(99.9, activeSession.readiness_score * 0.92 + 8)).toFixed(1))
-    : 94.2;
+    : null;
   const weakCount = activeSession
     ? activeSession.concepts.filter((c) => c.status === "weak").length
     : 0;
   const stressLevel = activeSession
     ? Math.max(8, Math.min(96, 12 + weakCount * 19 + (lastVerdict?.bluff_detected ? 24 : 0)))
-    : 12;
+    : null;
 
   const concepts = activeSession?.concepts ?? [];
   const masteredCount = concepts.filter((c) => c.status === "mastered").length;
@@ -423,18 +534,25 @@ export function App() {
   const edgeCasesVal =
     activeSession && concepts.length > 0
       ? Math.round((testedCount / concepts.length) * 100)
-      : 82;
+      : null;
 
-  const sessionCode = activeSession ? activeSession.id.slice(0, 4).toUpperCase() : "0241";
+  const sessionCode = activeSession ? activeSession.id.slice(0, 4).toUpperCase() : "0000";
   const speedMultiplier = 1 + sensitivityStep * 0.25;
   const gainScale = 1 + needleGainStep * 0.08;
+  const strictnessLabel = strictness.toUpperCase();
+  const visibleError = actionError || backendError;
 
   return (
     <main className="console-page">
       <div className="console-shell">
-        <div className="score-tab" aria-label={`Current score ${scoreOutOf1000} out of 1000`}>
+        <div
+          className="score-tab"
+          aria-label={
+            scoreOutOf1000 !== null ? `Current score ${scoreOutOf1000} out of 1000` : "Score standby"
+          }
+        >
           <span>SCORE:</span>
-          <strong>{scoreOutOf1000}</strong>
+          <strong>{scoreOutOf1000 !== null ? scoreOutOf1000 : "---"}</strong>
           <span>/ 1000</span>
         </div>
 
@@ -501,7 +619,7 @@ export function App() {
               title="Open / Minimize Live Viva Interrogation Deck"
             >
               <span className="live-dot" /> Session #{sessionCode} ·{" "}
-              {activeSession?.completed ? "Done" : "Live"}
+              {activeSession ? (activeSession.completed ? "Done" : "Live") : "Standby"}
             </button>
 
             <button
@@ -511,9 +629,9 @@ export function App() {
                 playSwitchClack(soundEnabled);
                 setShowSettings(true);
               }}
-              title="Candidate Settings & Engine Configuration"
+              title="Candidate Settings, Strictness & Engine Configuration"
             >
-              <UserRound size={14} /> Candidate #0482 <ChevronDown size={11} />
+              <UserRound size={14} /> {candidateName} <ChevronDown size={11} />
             </button>
           </nav>
 
@@ -521,16 +639,34 @@ export function App() {
           <div className="rail-screw rail-screw-right" />
         </header>
 
-        {backendError && (
-          <div className="mt-1 rounded bg-red-950/90 border border-red-500/60 px-3 py-1 text-[11px] text-red-100 flex items-center justify-between">
-            <span>{backendError}</span>
-            <button
-              type="button"
-              onClick={() => void refreshMetadata()}
-              className="underline font-bold cursor-pointer"
-            >
-              Retry
-            </button>
+        {visibleError && (
+          <div
+            role="alert"
+            className="mt-1 rounded bg-red-950/95 border border-red-500/70 px-3 py-1.5 text-[11px] text-red-100 flex items-center justify-between gap-2"
+          >
+            <span>{visibleError}</span>
+            <div className="flex items-center gap-2 shrink-0">
+              {backendError && (
+                <button
+                  type="button"
+                  onClick={() => void refreshMetadata()}
+                  className="underline font-bold cursor-pointer"
+                >
+                  Retry
+                </button>
+              )}
+              <button
+                type="button"
+                aria-label="Dismiss error"
+                onClick={() => {
+                  setActionError(null);
+                  setBackendError(null);
+                }}
+                className="p-0.5 hover:text-white cursor-pointer"
+              >
+                <X size={12} />
+              </button>
+            </div>
           </div>
         )}
 
@@ -568,11 +704,19 @@ export function App() {
               <div className="gauges-stack">
                 <Gauge
                   label="Truth consistency"
-                  value={String(Math.round(truthIndex))}
+                  value={truthIndex !== null ? String(Math.round(truthIndex)) : "--"}
                   tone="cream"
                 />
-                <Gauge label="Memory leak" value={String(stressLevel)} tone="red" />
-                <Gauge label="Edge cases" value={String(edgeCasesVal)} tone="cream" />
+                <Gauge
+                  label="Memory leak"
+                  value={stressLevel !== null ? String(stressLevel) : "--"}
+                  tone="red"
+                />
+                <Gauge
+                  label="Edge cases"
+                  value={edgeCasesVal !== null ? String(edgeCasesVal) : "--"}
+                  tone="cream"
+                />
               </div>
             </div>
 
@@ -581,12 +725,15 @@ export function App() {
               <div className="clip-paper">
                 <div className="paper-heading">INTERROGATION FILE //</div>
                 <div className="paper-subheading">
-                  {activeSession ? activeSession.title : "CANDIDATE DOSSIER"}
+                  {activeSession ? activeSession.title : "CANDIDATE DOSSIER (STANDBY)"}
                 </div>
                 <div className="paper-checks">
                   {concepts.length > 0 ? (
-                    concepts.slice(0, 3).map((c) => (
-                      <span key={c.id}>
+                    concepts.slice(0, 3).map((c, idx) => (
+                      <span
+                        key={c.id}
+                        className={highlightedConceptIdx === idx ? "font-bold underline" : ""}
+                      >
                         {c.status === "mastered" ? "☑" : c.status === "weak" ? "☒" : "☐"}{" "}
                         <i>{c.title}</i>
                       </span>
@@ -594,20 +741,20 @@ export function App() {
                   ) : (
                     <>
                       <span>
-                        ☑ <i>________________</i>
+                        ☐ <i>Pick a Lab Module above</i>
                       </span>
                       <span>
-                        ☑ <i>______________</i>
+                        ☐ <i>Or launch a Quick Preset</i>
                       </span>
                       <span>
-                        ☑ <i>_________________</i>
+                        ☐ <i>Or paste code on CRT →</i>
                       </span>
                     </>
                   )}
                 </div>
                 <div className="paper-results">
                   TEST CASE RESULTS:{" "}
-                  {activeSession ? `${masteredCount}/${concepts.length} PASSED` : "12/12 PASSED"}
+                  {activeSession ? `${masteredCount}/${concepts.length} PASSED` : "0/0 STANDBY"}
                 </div>
                 <div className="test-grid">
                   {["TEST #1", "TEST #2", "TEST #3", "STRESS TEST"].map((btn) => (
@@ -616,6 +763,11 @@ export function App() {
                       type="button"
                       className={`test-button ${selectedTest === btn ? "test-selected test-button-selected" : ""}`}
                       onClick={() => handleTestButton(btn)}
+                      title={
+                        btn === "STRESS TEST"
+                          ? "Run sandbox mutation stress test"
+                          : `Inspect Concept ${btn.replace("TEST ", "")} in Mastery Graph`
+                      }
                     >
                       {btn}
                     </button>
@@ -627,6 +779,8 @@ export function App() {
             <div className="knob-row">
               <Dial
                 label="Needle gain"
+                subLabel={`${gainScale.toFixed(2)}x AMP`}
+                tooltip={`Adjusts polygraph trace amplitude (${gainScale.toFixed(2)}x)`}
                 value={needleGainStep}
                 onTurn={() => {
                   playSwitchClack(soundEnabled);
@@ -635,6 +789,8 @@ export function App() {
               />
               <Dial
                 label="Sensitivity"
+                subLabel={strictnessLabel}
+                tooltip={`Examiner strictness: ${strictnessLabel} · Trace speed ${speedMultiplier.toFixed(2)}x`}
                 value={sensitivityStep}
                 onTurn={() => {
                   playSwitchClack(soundEnabled);
@@ -650,11 +806,11 @@ export function App() {
               <CablePort side="left" />
               <div className="readout readout-truth">
                 <span>TRUTH INDEX:</span>
-                <strong>{truthIndex.toFixed(1)}%</strong>
+                <strong>{truthIndex !== null ? `${truthIndex.toFixed(1)}%` : "---"}</strong>
               </div>
               <div className="readout readout-stress">
                 <span>STRESS LEVEL:</span>
-                <strong>{stressLevel}%</strong>
+                <strong>{stressLevel !== null ? `${stressLevel}%` : "---"}</strong>
               </div>
               <CablePort side="right" />
             </div>
@@ -760,27 +916,41 @@ export function App() {
                 </div>
               </div>
 
-              <div className="result-stamp stamp-bluff">
-                {lastVerdict?.verdict === "mastered" || analysisComplete
-                  ? "ANALYSIS COMPLETE"
-                  : "BLUFF DETECTED"}
-                <small>
-                  {lastVerdict?.missing_insight
-                    ? lastVerdict.missing_insight.toUpperCase()
-                    : analysisComplete
-                    ? "NO ANOMALIES FOUND · REVIEW COMPLETE"
-                    : "O(??) TIME COMPLEXITY DETECTED · BRUTE-FORCE ATTEMPT"}
-                </small>
-              </div>
+              {!lastVerdict && !analysisComplete ? (
+                <div
+                  className="result-stamp stamp-verified"
+                  style={{ borderColor: "#78716c", color: "#57534e" }}
+                >
+                  STANDBY // AWAITING INPUT
+                  <small>LAUNCH A PRESET OR EXECUTE INTERROGATION TO CALIBRATE</small>
+                </div>
+              ) : (
+                <>
+                  {(lastVerdict?.bluff_detected ||
+                    lastVerdict?.verdict === "misconception" ||
+                    lastVerdict?.verdict === "partial") && (
+                    <div className="result-stamp stamp-bluff">
+                      {lastVerdict.bluff_detected ? "BLUFF DETECTED" : "GAP FLAGGED"}
+                      <small>
+                        {lastVerdict.missing_insight
+                          ? lastVerdict.missing_insight.toUpperCase()
+                          : "INCOMPLETE CAUSAL EXPLANATION"}
+                      </small>
+                    </div>
+                  )}
 
-              <div className="result-stamp stamp-verified">
-                VERIFIED
-                <small>
-                  {lastVerdict
-                    ? `CAUSAL SCORE: ${lastVerdict.score}/100 · MEMORY COMPLIANT`
-                    : "O(1) OPTIMAL SOLUTION · MEMORY COMPLIANT"}
-                </small>
-              </div>
+                  {(lastVerdict?.verdict === "mastered" || analysisComplete) && (
+                    <div className="result-stamp stamp-verified">
+                      {analysisComplete && !lastVerdict ? "ANALYSIS COMPLETE" : "VERIFIED"}
+                      <small>
+                        {lastVerdict
+                          ? `CAUSAL SCORE: ${lastVerdict.score}/100 · MEMORY COMPLIANT`
+                          : "INTERROGATION SESSION RECORDED · READY FOR REVIEW"}
+                      </small>
+                    </div>
+                  )}
+                </>
+              )}
 
               <div className="metal-probes" aria-hidden="true">
                 <span />
@@ -792,16 +962,31 @@ export function App() {
               {drawerOpen && (
                 <VivaOverlay
                   session={activeSession}
+                  presets={presets}
+                  loadingSession={loadingSession}
                   activeTab={centerTab}
+                  expanded={drawerExpanded}
+                  highlightedConceptIdx={highlightedConceptIdx}
+                  strictnessLabel={strictnessLabel}
+                  onToggleExpand={() => {
+                    playSwitchClack(soundEnabled);
+                    setDrawerExpanded((v) => !v);
+                  }}
                   onChangeTab={(t) => {
                     playSwitchClack(soundEnabled);
                     setCenterTab(t);
                   }}
                   onClose={() => {
                     playSwitchClack(soundEnabled);
+                    setDrawerExpanded(false);
                     setDrawerOpen(false);
                   }}
                   onOpenTrace={() => setShowTrace(true)}
+                  onOpenDossiers={() => {
+                    playSwitchClack(soundEnabled);
+                    setShowDossiers(true);
+                  }}
+                  onLaunchPreset={handleStartPreset}
                   submitting={submittingTurn}
                   sandboxRunning={sandboxRunning}
                   sandboxRuns={sandboxRuns}
@@ -843,10 +1028,17 @@ export function App() {
                   <textarea
                     aria-label="Candidate code editor"
                     spellCheck={false}
+                    title="Edit Python code or notes (Ctrl+Enter to Execute Interrogation)"
                     value={crtCode}
                     onChange={(e) => {
                       setCrtCode(e.target.value);
                       setAnalysisComplete(false);
+                    }}
+                    onKeyDown={(e) => {
+                      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+                        e.preventDefault();
+                        void handleExecuteInterrogation();
+                      }
                     }}
                   />
                   <span className="terminal-cursor" aria-hidden="true">
@@ -862,10 +1054,15 @@ export function App() {
                     : submittingTurn
                     ? "ANALYZING DEFENSE..."
                     : analysisComplete
-                    ? "ANALYSIS COMPLETE"
-                    : "CODE INTEGRITY: TESTING..."}
+                    ? "ANALYSIS COMPLETE · CTRL+ENTER TO RE-RUN"
+                    : "CODE INTEGRITY: CTRL+ENTER TO ANALYZE"}
                 </span>
-                <strong>SYNTAX: PASSED</strong>
+                <strong
+                  title={syntaxState.error ?? "Python AST & sandbox safety check passed"}
+                  style={{ color: syntaxState.valid ? undefined : "#f87171" }}
+                >
+                  {syntaxState.valid ? "SYNTAX: PASSED" : "SYNTAX: ERROR"}
+                </strong>
               </div>
 
               <div className="typewriter" aria-label="On-screen keyboard">
@@ -981,9 +1178,11 @@ export function App() {
 
       {showSettings && (
         <CandidateSettingsModal
+          initialName={candidateName}
           initialKey={apiKey}
           initialDemo={useDemoMode}
           initialSound={soundEnabled}
+          initialStrictness={strictness}
           envConfigured={envKeyReady}
           onClose={() => setShowSettings(false)}
           onSave={handleSaveSettings}
@@ -1002,16 +1201,17 @@ function Gauge({
   value: string;
   tone: "cream" | "red";
 }) {
-  const num = Number(value) || 0;
-  const deg = Math.max(-55, Math.min(55, (num - 50) * 1.1));
+  const isStandby = value === "--";
+  const num = Number(value);
+  const deg = isStandby || Number.isNaN(num) ? -55 : Math.max(-55, Math.min(55, (num - 50) * 1.1));
   return (
-    <div className="gauge-housing" aria-label={`${label}: ${value}%`}>
+    <div className="gauge-housing" aria-label={isStandby ? `${label}: standby` : `${label}: ${value}%`}>
       <div className={`gauge-face gauge-${tone}`}>
         <span className="gauge-arc" />
         <span className="gauge-caption">{label}</span>
         <span className="gauge-needle" style={{ transform: `rotate(${deg}deg)` }} />
         <span className="gauge-hub" />
-        <span className="gauge-value">{value}%</span>
+        <span className="gauge-value">{isStandby ? "--" : `${value}%`}</span>
       </div>
     </div>
   );
@@ -1019,20 +1219,25 @@ function Gauge({
 
 function Dial({
   label,
+  subLabel,
+  tooltip,
   value,
   onTurn,
 }: {
   label: string;
+  subLabel?: string;
+  tooltip?: string;
   value: number;
   onTurn: () => void;
 }) {
   return (
-    <div className="dial-wrap">
+    <div className="dial-wrap" title={tooltip}>
       <button
         type="button"
         className="dial-control"
         onClick={onTurn}
-        aria-label={`${label}, setting ${value + 1}`}
+        title={tooltip}
+        aria-label={`${label}, setting ${value + 1}${subLabel ? ` (${subLabel})` : ""}`}
       >
         <span
           className="dial-indicator"
@@ -1040,6 +1245,18 @@ function Dial({
         />
       </button>
       <span>{label}</span>
+      {subLabel && (
+        <span
+          style={{
+            fontSize: "8.5px",
+            letterSpacing: "0.08em",
+            color: "#d4b46b",
+            marginTop: "-4px",
+          }}
+        >
+          {subLabel}
+        </span>
+      )}
     </div>
   );
 }

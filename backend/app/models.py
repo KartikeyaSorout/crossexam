@@ -100,6 +100,12 @@ class SubmitAnswerRequest(BaseModel):
     answer: str = Field(min_length=1, max_length=8000)
     request_scaffold: bool = False
     use_demo_mode: bool = False
+    strictness: Literal["coach", "balanced", "strict"] = "balanced"
+
+
+class SyntaxCheckRequest(BaseModel):
+    code: str
+    language: str = "python"
 
 
 class SandboxRunRequest(BaseModel):

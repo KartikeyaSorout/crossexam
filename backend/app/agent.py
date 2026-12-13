@@ -339,6 +339,7 @@ def _evaluate_answer_local(
     request_scaffold: bool,
     source_content: str,
     has_mutation: bool,
+    strictness: str = "balanced",
 ) -> TurnVerdict:
     clean = answer.strip().lower()
     words = re.findall(r"[a-z0-9_]+", clean)
@@ -379,9 +380,16 @@ def _evaluate_answer_local(
     raw_score = 35 + min(len(hits) * 12, 45) + min(causal_words * 10, 20)
     if has_mutation and any(w in clean for w in ("fail", "wrong", "miss", "loop", "error", "crash", "break", "stuck", "float")):
         raw_score = min(100, raw_score + 10)
+    if strictness == "coach":
+        raw_score += 8
+    elif strictness == "strict":
+        raw_score -= 10 if causal_words < 2 else 4
     score = max(20, min(98, raw_score))
 
-    if score >= 78:
+    mastery_cutoff = 70 if strictness == "coach" else (84 if strictness == "strict" else 78)
+    partial_cutoff = 45 if strictness == "coach" else (58 if strictness == "strict" else 52)
+
+    if score >= mastery_cutoff:
         return TurnVerdict(
             verdict="mastered",
             score=score,
@@ -389,7 +397,7 @@ def _evaluate_answer_local(
             missing_insight="None — solid causal explanation.",
             feedback=f"Strong defense! You clearly identified the mechanism ({', '.join(hits[:3]) or 'causal behavior'}) behind {concept.title}.",
         )
-    elif score >= 52:
+    elif score >= partial_cutoff:
         return TurnVerdict(
             verdict="partial",
             score=score,
@@ -700,6 +708,7 @@ def process_student_answer(
     request_scaffold: bool = False,
     api_key: str | None = None,
     use_demo_mode: bool = False,
+    strictness: str = "balanced",
 ) -> SessionState:
     now = utc_now()
     client = _resolve_gemini_client(api_key, use_demo_mode)
@@ -739,8 +748,15 @@ def process_student_answer(
                 f"{(state.active_mutation.mutated_run.stderr if state.active_mutation.mutated_run else '')[:200]}\n"
             )
 
+        strictness_note = {
+            "coach": "Adopt a supportive coach tone: reward partial intuition generously while still catching empty bluffs.",
+            "balanced": "Be fair and rigorous: verify causal reasoning and catch vague bluffs.",
+            "strict": "Act as a strict university viva professor: demand exact runtime mechanics, edge cases, and complexity proof.",
+        }.get(strictness, "Be fair and rigorous.")
+
         prompt = f"""
 You are CrossExam, an adversarial Socratic viva examiner.
+Strictness mode ({strictness}): {strictness_note}
 Evaluate the student's answer on concept '{active_concept.id}: {active_concept.title}'.
 Rule: Detect bluffs/hand-waving ("just works", vague buzzwords without causal mechanism). Never give full code solutions away.
 
@@ -792,6 +808,7 @@ Return strict JSON:
             request_scaffold=request_scaffold,
             source_content=state.source_content,
             has_mutation=has_mut,
+            strictness=strictness,
         )
 
     # Record student message + verdict
